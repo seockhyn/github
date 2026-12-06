@@ -24,6 +24,9 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 BASE_DIR = Path(__file__).resolve().parent
+# 아이디(설정 파일)별 구분자: --env .env -> '' , --env .env2 -> '_env2'
+# 잠금/완료 표시/스크린샷 이름에 붙여 여러 아이디를 동시에 돌릴 수 있게 한다
+ACCOUNT_SUFFIX = ''
 
 # 작업 스케줄러 등으로 출력을 파일로 보내면 Windows 기본 인코딩(cp1252 등)에서 한글 로그가 깨지며 중단됨 -> UTF-8 고정
 for _stream in (sys.stdout, sys.stderr):
@@ -186,7 +189,7 @@ class Runner:
         self.committed = False
 
     def screenshot(self, name):
-        path = self.shot_dir / f'{dt.datetime.now():%Y%m%d_%H%M%S}_{name}.png'
+        path = self.shot_dir / f'{dt.datetime.now():%Y%m%d_%H%M%S}{ACCOUNT_SUFFIX}_{name}.png'
         try:
             self.page.screenshot(path=str(path), full_page=True)
             log(f'스크린샷 저장: {path}')
@@ -478,6 +481,10 @@ def main():
     parser.add_argument('--region', help='골프장 화면에서 먼저 고를 지역 라디오. 예) Sharjah (기본 지역이면 생략)')
     args = parser.parse_args()
 
+    global ACCOUNT_SUFFIX
+    env_name = Path(args.env).name
+    if env_name != '.env':
+        ACCOUNT_SUFFIX = '_' + (re.sub(r'[^0-9A-Za-z]+', '_', env_name).strip('_') or 'account')
     load_dotenv(Path(args.env))
     with open(args.config, 'rb') as f:
         cfg = tomllib.load(f)
@@ -504,7 +511,7 @@ def main():
         open_at = dt.datetime(open_date.year, open_date.month, open_date.day, hh, mm, ss, tzinfo=tz)
         if dt.datetime.now(tz) > open_at + dt.timedelta(minutes=10):
             sys.exit(f'오픈 시각({open_at:%Y-%m-%d %H:%M})이 이미 지났습니다. 날짜를 확인하세요.')
-        done_marker = BASE_DIR / f'booked_{play_date.isoformat()}.done'
+        done_marker = BASE_DIR / f'booked_{play_date.isoformat()}{ACCOUNT_SUFFIX}.done'
         if done_marker.exists() and not args.dry_run:
             sys.exit(f'{play_date} 예약은 이미 완료됐습니다 ({done_marker.name}). 다시 하려면 이 파일을 지우세요.')
     if args.tee:
@@ -523,12 +530,12 @@ def main():
     offset = 0.0 if args.now else server_clock_offset(cfg['site']['base_url'])
     tee = f'{variables.get("tee_hour", "?")}:{variables.get("tee_minute", "?")} {variables.get("tee_ampm", "")}'
     region = f'{variables["region"]} / ' if variables.get('region') else ''
-    log(f'오픈 시각 {open_at.isoformat()} / {region}골프장 {variables.get("course", "?")} / 예약 날짜 {variables["play_date"]} '
+    log(f'아이디 설정: {env_name} / 오픈 시각 {open_at.isoformat()} / {region}골프장 {variables.get("course", "?")} / 예약 날짜 {variables["play_date"]} '
         f'/ 티타임 {tee} / dry-run={args.dry_run}')
 
-    lock = acquire_single_instance_lock(BASE_DIR / 'book.lock')
+    lock = acquire_single_instance_lock(BASE_DIR / f'book{ACCOUNT_SUFFIX}.lock')
     if lock is None:
-        sys.exit('이미 다른 창에서 예약 스크립트가 실행 중입니다 (중복 예약 방지로 종료)')
+        sys.exit(f'이미 다른 창에서 같은 아이디({env_name})로 예약 스크립트가 실행 중입니다 (중복 예약 방지로 종료)')
 
     start = None
     if args.play_date and not args.start_at and not args.manual_login:
