@@ -8,3 +8,4 @@ booking.log
 __pycache__/
 booked_*.done
 book*.lock
+chrome_profile*/

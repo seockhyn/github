@@ -476,6 +476,9 @@ def main():
     parser.add_argument('--retries', type=int, help='실패 시 로그인부터 다시 시도할 횟수 (결제 진행 전 실패만, 기본 2)')
     parser.add_argument('--play-date', help='예약할 골프 날짜. 예) 2026-10-28 -> 오픈일(15일 전) 자정 5분 전까지 기다렸다가 예약 '
                                             '(여행 중 등 미리 걸어 둘 때)')
+    parser.add_argument('--attach', nargs='?', const='http://127.0.0.1:9222', metavar='URL',
+                        help='사용자가 직접 연 일반 Chrome(원격 디버깅 포트 9222)에 접속해 로그인 이후 단계를 자동 진행. '
+                             '로그인은 그 Chrome 에서 사람이 하며, 반자동(--manual-login)을 함께 켠 것으로 동작')
     parser.add_argument('--manual-login', action='store_true',
                         help='반자동: 브라우저를 열어 두고 사람이 직접 로그인하면, 나머지(자정 대기~결제)를 자동 진행')
     parser.add_argument('--region', help='골프장 화면에서 먼저 고를 지역 라디오. 예) Sharjah (기본 지역이면 생략)')
@@ -485,6 +488,8 @@ def main():
     env_name = Path(args.env).name
     if env_name != '.env':
         ACCOUNT_SUFFIX = '_' + (re.sub(r'[^0-9A-Za-z]+', '_', env_name).strip('_') or 'account')
+    if args.attach:
+        args.manual_login = True  # 로그인은 항상 사람이 함
     load_dotenv(Path(args.env))
     with open(args.config, 'rb') as f:
         cfg = tomllib.load(f)
@@ -568,15 +573,26 @@ def main():
     retries = args.retries if args.retries is not None else int(browser_cfg.get('retries', 2))
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=args.headless or browser_cfg.get('headless', False),
-                                    channel=browser_cfg.get('channel') or None)
+        if args.attach:
+            try:
+                browser = p.chromium.connect_over_cdp(args.attach)
+            except PlaywrightError as e:
+                sys.exit(f'열어 둔 Chrome({args.attach})에 접속하지 못했습니다. open_chrome.bat 으로 먼저 Chrome 을 열어 로그인한 뒤 '
+                         f'다시 실행하세요.\n{e.message.splitlines()[0]}')
+            log(f'열어 둔 Chrome 에 접속했습니다: {args.attach}')
+        else:
+            browser = p.chromium.launch(headless=args.headless or browser_cfg.get('headless', False),
+                                        channel=browser_cfg.get('channel') or None)
         context = None
         for attempt in range(retries + 1):
             if attempt:
                 log(f'===== 처음부터 다시 시도 ({attempt}/{retries}) =====')
             # 시도마다 새 브라우저 세션 (세션 만료/화면 꼬임 등에서 깨끗하게 다시 시작).
             # 반자동은 사람이 한 로그인을 유지해야 하므로 세션을 계속 쓰고 새 탭만 연다.
-            if context is None or not args.manual_login:
+            if args.attach:
+                # 사용자가 연 Chrome 의 기본 창(로그인된 세션)을 그대로 쓴다
+                context = browser.contexts[0] if browser.contexts else browser.new_context()
+            elif context is None or not args.manual_login:
                 context = browser.new_context(
                     storage_state=str(state_file) if state_file.exists() and browser_cfg.get('reuse_login') else None,
                     timezone_id=sched.get('timezone', 'Asia/Dubai'),
@@ -588,7 +604,8 @@ def main():
             ok, failed, retry = False, False, False
             try:
                 ok = runner.run(cfg['steps'])
-                context.storage_state(path=str(state_file))
+                if not args.attach:
+                    context.storage_state(path=str(state_file))
                 log('완료' if ok else 'dry-run 종료 (결제 확정 직전에서 멈춤)')
             except Exception as e:  # noqa: BLE001 - 실패 원인을 스크린샷으로 남긴다
                 failed = True
@@ -607,9 +624,10 @@ def main():
             runner.screenshot('final')
             mark_done(ok, args, done_marker)
             try:
-                if browser_cfg.get('keep_open_seconds'):
+                if browser_cfg.get('keep_open_seconds') and not args.attach:
                     page.wait_for_timeout(int(browser_cfg['keep_open_seconds']) * 1000)
-                browser.close()
+                if not args.attach:
+                    browser.close()   # 사용자가 연 Chrome 은 닫지 않고 그대로 둔다
             except PlaywrightError:
                 pass  # 열어 둔 브라우저를 사용자가 먼저 닫은 경우
             break
