@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 rem 예약용 Chrome 열기. 이 Chrome 에서 직접 로그인한 뒤 book.py --attach 로 스크립트를 붙인다.
 rem   open_chrome.bat      -> 첫 번째 아이디용 (포트 9222, 프로필 chrome_profile1)
 rem   open_chrome.bat 2    -> 두 번째 아이디용 (포트 9223, 프로필 chrome_profile2)

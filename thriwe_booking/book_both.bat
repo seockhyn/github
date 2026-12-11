@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 rem 두 아이디를 각각 새 cmd 창에서 예약 스크립트에 연결한다.
 rem 먼저 open_chrome.bat / open_chrome.bat 2 로 Chrome 두 개를 열고 각각 직접 로그인해 두세요.
 rem   book_both.bat 날짜 시간1 [시간2]

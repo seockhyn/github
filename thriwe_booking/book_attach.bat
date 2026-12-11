@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 rem 열어 둔 예약용 Chrome(open_chrome.bat)에 스크립트를 연결한다. 로그인은 그 Chrome 에서 직접.
 rem   book_attach.bat 날짜 시간 [아이디번호]
 rem   예) book_attach.bat 2026-12-27 10:00       -> 첫 번째 아이디 (.env,  포트 9222)
