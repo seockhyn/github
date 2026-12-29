@@ -21,6 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -69,6 +70,17 @@ def acquire_single_instance_lock(path):
         handle.close()
         return None
     return handle
+
+
+def alert_sound():
+    """사람이 봐야 할 때 경고음 (Windows 는 삐 소리 3번, 그 외는 터미널 벨)."""
+    try:
+        import winsound
+        for _ in range(3):
+            winsound.Beep(1500, 400)
+            time.sleep(0.15)
+    except (ImportError, RuntimeError):
+        print('\a', end='', flush=True)
 
 
 def load_dotenv(path):
@@ -210,8 +222,10 @@ class Runner:
         except PlaywrightError:
             return False
 
-    def wait_for_manual_login(self):
-        """이미 로그인돼 있으면 그대로, 아니면 로그인 화면을 열고 사람이 로그인할 때까지 기다린다."""
+    def wait_for_manual_login(self, expired=False):
+        """이미 로그인돼 있으면 그대로, 아니면 로그인 화면을 열고 사람이 로그인할 때까지 기다린다.
+        기다리던 중 풀렸거나(expired) 오픈이 30분 안으로 다가오면 로그인할 때까지 10초마다 경고음을 낸다.
+        오픈 후 10분이 지나면 중단한다 (한참 뒤에 로그인했을 때 뜻밖의 예약/결제가 되지 않게)."""
         self.page.goto(self.site_url('/dashboard'), wait_until='domcontentloaded')
         if self.logged_in(8000):
             log('로그인 상태 확인')
@@ -220,7 +234,17 @@ class Runner:
         if not self.page.locator(self.LOGIN_BOX).first.is_visible():
             self.page.goto(self.site_url('/login'), wait_until='domcontentloaded')
         log('>>> 열린 브라우저에서 직접 로그인하세요. 메인 화면(Golf Access)이 보이면 자동으로 이어서 진행합니다.')
-        self.page.locator(self.GOLF_ACCESS).first.wait_for(timeout=0)
+        while True:
+            remaining = self.open_at.timestamp() - (time.time() + self.clock_offset)
+            if remaining < -600:
+                raise NoRetryError('로그인되지 않은 채 오픈 시각에서 10분이 지나 중단합니다. 필요하면 직접 예약하세요.')
+            if expired or remaining < 1800:
+                alert_sound()
+            try:
+                self.page.locator(self.GOLF_ACCESS).first.wait_for(timeout=10000)
+                break
+            except PlaywrightTimeout:
+                continue
         log('로그인 확인')
 
     def keepalive(self):
@@ -229,8 +253,9 @@ class Runner:
         if self.logged_in():
             log('로그인 유지 확인')
             return
-        log('!!! 로그인이 풀렸습니다. 다시 로그인해 주세요.')
-        self.wait_for_manual_login()
+        log('!!! 로그인이 풀렸습니다. 다시 로그인해 주세요. (로그인할 때까지 경고음이 울립니다)')
+        self.page.bring_to_front()
+        self.wait_for_manual_login(expired=True)
 
     def wait_until_open(self, step):
         early = float(step.get('early_seconds', 0))
@@ -239,6 +264,8 @@ class Runner:
         keepalive_sec = float(self.cfg.get('browser', {}).get('keepalive_minutes', 10)) * 60
         keepalive_stop = float(self.cfg.get('browser', {}).get('keepalive_stop_seconds', 180))
         next_keepalive = time.time() + keepalive_sec
+        if self.manual_login and target - time.time() > 90 * 60:
+            log('주의: 로그인은 약 2시간 뒤 풀린 적이 있습니다. 오픈 전에 풀리면 경고음이 울리니 다시 로그인해 주세요.')
         while True:
             remaining = target - (time.time() + self.clock_offset)
             if remaining <= 0:
